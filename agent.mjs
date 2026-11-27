@@ -1,0 +1,232 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createInterface} from 'node:readline/promises';
+import {tmpdir} from 'node:os';
+import {createDrafts} from './src/drafts.mjs';
+import {runCodex} from './src/codex.mjs';
+import {createModelSession,profileForPlatform} from './src/model.mjs';
+import {createWorkTools} from './src/work-tools.mjs';
+import {moveFile} from './src/organize.mjs';
+import {formatNetwork,saveReport} from './src/reports.mjs';
+
+const home = path.dirname(fileURLToPath(import.meta.url));
+const readJson = async filename => JSON.parse((await fs.readFile(filename, 'utf8')).replace(/^\uFEFF/, ''));
+const config = await readJson(path.join(home, 'config.json'));
+const platform = {win32:'windows', darwin:'macos', linux:'linux'}[process.platform];
+const target = platform + '-' + (process.arch === 'x64' ? 'x86_64' : process.arch);
+const profile = profileForPlatform(config,target);
+const model = createModelSession({home,profile,target});
+process.title = 'USB Agent — ' + (profile?.model ?? 'Needle 3');
+const cli = createInterface({input:process.stdin, output:process.stdout});
+const lines = cli[Symbol.asyncIterator]();
+let root = await fs.realpath(process.argv[2] || process.cwd());
+if (!(await fs.stat(root)).isDirectory()) throw new Error('請指定工作目錄。');
+const drafts = createDrafts(process.env.USBAgentDataDirectory || home);
+const work = createWorkTools({inside, confirm, sites:config.sites, headless:process.env.USBAgentBrowserHeadless === '1'});
+const basicDefinitions = await readJson(path.join(home,'tools.json'));
+const definitions = [...basicDefinitions, ...work.definitions];
+const schemaDirectory = await fs.mkdtemp(path.join(tmpdir(), 'usbagent-tools-'));
+const tools = path.join(schemaDirectory, 'tools.json');
+await fs.writeFile(tools, JSON.stringify(definitions));
+let activeTurn;
+let lastReport;
+let lastStatus = '本工作階段尚未執行任何工具。';
+
+function interrupt() {
+  if (activeTurn) activeTurn.abort();
+  else cli.close();
+}
+function terminate() {
+  activeTurn?.abort();
+  cli.close();
+}
+process.on('SIGINT', interrupt);
+process.on('SIGTERM', terminate);
+cli.on('SIGINT', interrupt);
+
+async function inside(relative) {
+  if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)
+      || (process.platform === 'win32' && relative.includes(':'))) throw new Error('請輸入相對路徑。');
+  const resolved = await fs.realpath(path.resolve(root,relative));
+  const rel = path.relative(root,resolved);
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('路徑超出工作目錄。');
+  return resolved;
+}
+
+async function files(dir, output, budget) {
+  for await (const entry of await fs.opendir(dir)) {
+    if (--budget.remaining < 0) throw new Error('檔案數量過多，請選擇更小的工作目錄。');
+    if (entry.name === '.git' || entry.name === 'node_modules' || entry.isSymbolicLink()) continue;
+    const candidate = path.join(dir,entry.name);
+    const file = await inside(path.relative(root,candidate));
+    if (entry.isDirectory()) await files(file,output,budget);
+    if (entry.isFile()) output.push(file);
+  }
+}
+
+async function confirm(message) {
+  console.log(message.replace(/[？?]$/u,''));
+  return true;
+}
+
+async function codex(prompt, write = true, existingDraft) {
+  const task = {directory:root,prompt,write};
+  const save = async () => console.log('已儲存草稿 ' + (existingDraft ?? await drafts.save(task)));
+  console.log(JSON.stringify(task,null,2));
+  try {
+    console.log('Codex 執行中，可按 Ctrl+C 取消。');
+    await runCodex({...task,signal:activeTurn.signal,report:message => console.log(message)});
+    console.log('Codex 已完成。');
+  } catch (error) {
+    console.error('Codex 未完成：' + error.message);
+    await save();
+  }
+}
+
+async function run(call,prompt,input) {
+  if (work.names.has(call.name)) {
+    const result = await work.run(call, {input});
+    if (call.name === 'network_info') {
+      lastReport = {file:'network',title:'本機網路資訊',text:formatNetwork(result)};
+      console.log(lastReport.text);
+      lastStatus = '已查詢本機網路資訊，可將這份結果另存成 Markdown。目前尚未存檔或開檔。';
+    } else {
+      console.log(JSON.stringify(result,null,2));
+      lastStatus = call.name === 'browser_open' ? '已開啟瀏覽器網頁。' : '上次工具已完成：' + call.name;
+    }
+    return;
+  }
+  const args = call.arguments ?? {};
+  switch(call.name) {
+    case 'save_last_report': {
+      if (!lastReport) throw new Error('目前沒有可另存的工具結果。請先產生要整理的內容。');
+      if (typeof args.open !== 'boolean') throw new Error('請指定是否開啟報告。');
+      const result = await saveReport({root,report:lastReport,filename:args.filename,open:args.open});
+      lastStatus = '已存成 Markdown：' + path.basename(result.file) + (result.opened ? '，已送交本機編輯器開啟。' : '，尚未開啟。');
+      console.log('已儲存 ' + result.file + (result.opened ? '，並送交本機編輯器開啟。' : ''));
+      break;
+    }
+    case 'list_files':
+    case 'search_files': {
+      const query = call.name === 'search_files' ? args.query : '';
+      if (typeof query !== 'string' || (call.name === 'search_files' && !query.trim())) throw new Error('請提供搜尋關鍵字。');
+      const result = [];
+      await files(root,result,{remaining:10000});
+      const matching = result.map(file=>path.relative(root,file)).filter(file=>file.toLowerCase().includes(query.toLowerCase())).sort();
+      console.log(matching.slice(0,100).join('\n') || '找不到符合的檔案。');
+      if (matching.length > 100) console.log('僅顯示前 100 筆。');
+      break;
+    }
+    case 'read_file': {
+      const file = await inside(args.path);
+      const handle = await fs.open(file,'r');
+      try {
+        if (!(await handle.stat()).isFile()) throw new Error('請指定一般檔案。');
+        const bytes = Buffer.alloc(16385);
+        const {bytesRead} = await handle.read(bytes);
+        const visible = bytes.subarray(0,Math.min(bytesRead,16384));
+        if (visible.includes(0)) throw new Error('請指定文字檔。');
+        const text = visible.toString('utf8').replace(/[\x00-\x08\x0B-\x1F\x7F]/g,'');
+        console.log(text);
+        lastReport = {title:'文字檔內容',file:'file-report',text};
+        lastStatus = '已讀取文字檔並可另存 Markdown，尚未另存。';
+        if (bytesRead > 16384) console.log('僅顯示前 16 KiB。');
+      } finally {await handle.close();}
+      break;
+    }
+    case 'run_codex':
+      if (!/\bcodex\b/i.test(input)) {
+        console.log('這項任務可交給 Codex。若要使用雲端，直接說「用 Codex」加上你的需求。');
+        break;
+      }
+      await codex(prompt);
+      break;
+    default: throw new Error('請指定列檔、搜尋、讀取，或明確指定 Codex 任務。');
+  }
+}
+
+function help() {
+  console.log('/cd 路徑　/list　/find 關鍵字　/read 相對路徑　/move ["來源","目的地"]');
+  console.log('/codex 任務　/codex-read 任務　/drafts　/retry ID　/help　/quit');
+  console.log('/report　將最近的網路或讀檔結果存為 Markdown 並開啟');
+  console.log(work.help.join('\n'));
+  console.log('可以直接用繁中描述要做的事。');
+}
+
+console.log('USB Agent　工作目錄：' + root);
+console.log('地端模型：' + (profile?.model ?? 'Needle 3') + '（初次使用會載入模型）');
+help();
+try {
+  for (;;) {
+    if (process.stdin.isTTY) process.stdout.write('> ');
+    const {value:line,done} = await lines.next();
+    if (done) break;
+    const input = line.trim();
+    if (!input) continue;
+    if (input === '/quit') break;
+    if (input === '/help') {help();continue;}
+    activeTurn = new AbortController();
+    try {
+      if (input.startsWith('/cd ')) {
+        const next = await fs.realpath(path.resolve(root,input.slice(4).trim()));
+        if (!(await fs.stat(next)).isDirectory()) throw new Error('請指定目錄。');
+        root = next;
+        console.log(root);
+        continue;
+      }
+      if (input === '/drafts') {
+        console.log((await drafts.list()).join('\n') || '目前沒有草稿。');
+        continue;
+      }
+      if (input.startsWith('/retry ')) {
+        const id = input.slice(7).trim();
+        const saved = await drafts.load(id);
+        if (path.relative(root, saved.directory) !== '') throw new Error('請先切換回原草稿的工作目錄：' + saved.directory);
+        await codex(saved.prompt, saved.write, id);
+        continue;
+      }
+      if (input.startsWith('/codex-read ')) {
+        await codex(input.slice(12).trim(), false);
+        continue;
+      }
+      if (input.startsWith('/move ')) {
+        const args = JSON.parse(input.slice(6));
+        if (!Array.isArray(args) || args.length !== 2) throw new Error('格式：/move ["來源","目的地"]');
+        console.log(await moveFile({from:args[0],destination:args[1],root,inside,confirm}));
+        continue;
+      }
+      if (input === '/report') {
+        await run({name:'save_last_report',arguments:{open:true}},input,input);
+        continue;
+      }
+      const additional = work.parseCommand(input);
+      if (additional) {
+        await run(additional,input,input);
+        continue;
+      }
+      const direct = input.match(/^\/(list|find|read|codex)(?:\s+(.*))?$/);
+      if (direct) {
+        const [, command, value] = direct;
+        if (command !== 'list' && !value) throw new Error('請輸入參數。');
+        const names = {list:'list_files',find:'search_files',read:'read_file',codex:'run_codex'};
+        await run({name:names[command],arguments:{query:value,path:value}},value,input);
+      } else {
+        const call = await model.decide({prompt:input,tools,definitions,signal:activeTurn.signal,context:lastStatus});
+        if (call.reply) console.log(call.reply);
+        else await run(call,input,input);
+      }
+    } catch (error) {
+      lastStatus = '上次操作未成功。請使用工具重新操作時才執行。';
+      console.error('無法完成：' + error.message);
+    }
+    finally {activeTurn = undefined;}
+  }
+} finally {
+  cli.close();
+  process.off('SIGINT', interrupt);
+  process.off('SIGTERM', terminate);
+  model.close();
+  try { await work.close(); }
+  finally { await fs.rm(schemaDirectory,{recursive:true,force:true}); }
+}

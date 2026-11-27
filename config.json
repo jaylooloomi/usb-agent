@@ -1,0 +1,24 @@
+{
+  "active": "qwen35",
+  "models": {
+    "qwen35": {
+      "adapter": "llama-server",
+      "model": "Qwen3.5-4B",
+      "weights": "runtime/models/Qwen3.5-4B-Q4_K_M.gguf",
+      "engines": {
+        "windows-x86_64": "runtime/windows-x86_64/llama/llama-server.exe",
+        "linux-x86_64": "runtime/linux-x86_64/llama/llama-server",
+        "macos-arm64": "runtime/macos-arm64/llama/llama-server"
+      },
+      "args": ["--n-gpu-layers", "0", "--threads", "8", "--reasoning", "off", "--offline"]
+    },
+    "needle3": {
+      "weights": "runtime/needle3.cact",
+      "engines": {
+        "windows-x86_64": "runtime/windows-x86_64/cactus.exe",
+        "macos-arm64": "runtime/macos-arm64/cactus",
+        "linux-x86_64": "runtime/linux-x86_64/cactus"
+      }
+    }
+  }
+}

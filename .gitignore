@@ -1,0 +1,10 @@
+/node_modules/
+/runtime/
+/.usbagent-runtime/
+/drafts/
+/.usb-agent-id
+*.gguf
+*.partial
+*.log
+.env
+.env.*

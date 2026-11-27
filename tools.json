@@ -1,0 +1,82 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "list_files",
+      "description": "檢視目前工作區有什麼檔案，列出檔案清單。List files in the current workspace.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "search_files",
+      "description": "依照檔名或路徑中的一段文字尋找檔案；query 只填要比對的片段。Search file names by substring.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_file",
+      "description": "開啟、查看、顯示指定文字檔的內容。path 是相對路徑，使用者須提供檔名。Read a workspace text file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "save_last_report",
+      "description": "將上一個工具的結果整理存成 Markdown 報告。使用者要打開報告時 open 為 true。若未指定檔名，省略 filename，程式會自動命名。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "filename": {"type": "string", "description": "可選的 .md 檔名。不指定就省略。"},
+          "open": {"type": "boolean", "description": "是否同時用本機編輯器打開。"}
+        },
+        "required": ["open"],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_codex",
+      "description": "只有使用者明確要求交給 Codex 時，才呼叫此工具交付開發工作。Delegate to Codex on explicit request.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  }
+]
