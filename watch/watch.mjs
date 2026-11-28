@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import {watch as watchFiles} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {randomUUID} from 'node:crypto';
@@ -6,6 +7,7 @@ import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {makeVolumeMonitor, subscribeWindowsVolumes} from './windows-volumes.mjs';
 
 const exec = promisify(execFile);
 const script = fileURLToPath(import.meta.url);
@@ -59,7 +61,6 @@ async function listDirectories(parent) {
 }
 
 async function mountRoots() {
-  if (platform === 'win32') return Array.from({length: 24}, (_, index) => String.fromCharCode(67 + index) + ':\\');
   if (platform === 'darwin') return listDirectories('/Volumes');
   const user = os.userInfo().username;
   const locations = ['/media', '/mnt', path.join('/media', user), path.join('/run/media', user)];
@@ -262,7 +263,49 @@ async function disable() {
   if (platform === 'darwin') {
     await exec('/bin/launchctl', ['bootout', 'gui/' + process.getuid() + '/' + label]).catch(() => {});
   }
-  console.log('已取消登入啟動，監聽程式會在下一次掃描結束。');
+  console.log('已取消登入啟動，監聽程式將結束。');
+}
+
+async function runWindows(id, launch, once) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  async function stillRegistered() {
+    const contents = await fs.readFile(registration, 'utf8').catch(() => '');
+    if (!contents || JSON.parse(contents).id !== id) controller.abort();
+    return !signal.aborted;
+  }
+  const control = watchFiles(state, {signal}, (_, filename) => {
+    if (filename === null || filename === path.basename(registration)) {
+      void stillRegistered().catch(() => controller.abort());
+    }
+  });
+  const stop = () => controller.abort();
+  try {
+    if (!await stillRegistered()) return;
+    const monitor = makeVolumeMonitor({
+      find: roots => findDevice(roots, id),
+      launch: async directory => {
+        if (!once && await stillRegistered()) await launch(directory);
+      },
+      signal,
+      onError: error => log('啟動失敗：' + error.message),
+    });
+    control.once('error', stop);
+    await subscribeWindowsVolumes({
+      powershell, args:psArguments, signal, monitor,
+      onReady:async () => {
+        if (once) {
+          console.log('Windows 掛載通知可用。');
+          controller.abort();
+        } else {
+          await log('Windows 掛載監聽已就緒');
+        }
+      },
+    });
+  } finally {
+    controller.abort();
+    control.close();
+  }
 }
 
 async function run(once) {
@@ -285,10 +328,20 @@ async function run(once) {
   }
   try {
     await lock.writeFile(String(process.pid));
-    const monitor = makeMonitor(async directory => {
+    const launch = async directory => {
       await terminalCommand(launcher, path.join(state, 'app', 'agent.mjs'), directory, id.trimEnd());
       await log('已啟動 ' + directory);
-    });
+    };
+    if (platform === 'win32') {
+      try {
+        await runWindows(id, launch, once);
+      } catch (error) {
+        await log('Windows 掛載監聽失敗：' + error.message);
+        throw error;
+      }
+      return;
+    }
+    const monitor = makeMonitor(launch);
     do {
       try {
         if (JSON.parse(await fs.readFile(registration, 'utf8')).id !== id) return;
