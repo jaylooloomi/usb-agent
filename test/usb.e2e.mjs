@@ -100,8 +100,17 @@ try {
     }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    seen.push(JSON.parse(Buffer.concat(chunks)));
+    const payload = JSON.parse(Buffer.concat(chunks));
+    seen.push(payload);
     response.writeHead(200,{'content-type':'application/json'});
+    const current = payload.messages.at(-1).content;
+    if (current === '給我測試頁的連結') {
+      const url = `http://127.0.0.1:${request.socket.localPort}/`;
+      return response.end(JSON.stringify({choices:[{message:{content:`測試頁在這裡：[測試頁](${url})`}}]}));
+    }
+    if (current.startsWith('對話驗證第')) {
+      return response.end(JSON.stringify({choices:[{message:{content:`已回答${current}`}}]}));
+    }
     response.end(JSON.stringify({choices:[{message:{tool_calls:[{
       function:{name:'read_file',arguments:'{"path":"notes/技術筆記.txt"}'},
     }]}}]}));
@@ -119,17 +128,36 @@ try {
   assert.ok(seen[0].tools.some(tool => tool.function.name === 'read_file'));
   console.log('PASS: replace engine using localhost model adapter');
 
+  const prompts = Array.from({length:7}, (_,index)=>`對話驗證第 ${index+1} 輪`);
+  const history = await launch(prompts, {home:replacement});
+  assert.equal(history.err,'');
+  const messages = seen.at(-1).messages.slice(1);
+  assert.deepEqual(messages.filter(item=>item.role === 'user').map(item=>item.content),prompts.slice(1));
+  assert.deepEqual(messages.filter(item=>item.role === 'assistant').map(item=>item.content),
+    prompts.slice(1,-1).map(prompt=>`已回答${prompt}`));
+  console.log('PASS: local model receives the prior five completed conversation turns');
+
   if (process.argv.includes('--browser')) {
     const browser = await launch([
       `/browser open http://127.0.0.1:${port}/`,
       '/browser fill #name "瀏覽器實測成功"',
       '/browser click #go',
       '/browser read','/browser close',
-    ],{env:{USBAgentBrowserHeadless:'1'}});
+    ],{home:replacement,env:{USBAgentBrowserHeadless:'1'}});
     assert.equal(browser.err,'');
     assert.match(browser.out,/"text":[^\n]+瀏覽器實測成功/);
     assert.doesNotMatch(browser.out,/\[yes \/ no\]/);
     console.log('PASS: Chromium navigation, input, click, visible result and shutdown');
+
+    const requestsBefore = seen.length;
+    const reference = await launch(['給我測試頁的連結','打開它','/browser read','/browser close'],{
+      home:replacement,env:{USBAgentBrowserHeadless:'1'},
+    });
+    assert.equal(reference.err,'');
+    assert.match(reference.out,/在獨立瀏覽器工作階段開啟 http:\/\/127\.0\.0\.1:/);
+    assert.match(reference.out,/"title": "USB Agent Browser Fixture"/);
+    assert.equal(seen.length-requestsBefore,1);
+    console.log('PASS: explicit follow-up opens the assistant-provided localhost URL');
   }
 
   if (process.argv.includes('--live-codex')) {

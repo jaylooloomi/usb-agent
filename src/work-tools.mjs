@@ -5,9 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createBrowser } from './browser.mjs';
 import { createSiteDirectory, resolveWebTarget } from './sites.mjs';
+import { createStorageTools } from './storage-tools.mjs';
+import { searchWeb } from './web-search.mjs';
 import { bounds, excelRead, excelSheets, excelWrite, validScalar } from './xlsx.mjs';
 
 const string = { type: 'string' };
+const integer = { type: 'integer' };
+const boolean = { type:'boolean' };
 const value = { type: ['string', 'number', 'boolean', 'null'] };
 const sheetFields = { file: string, sheet: string };
 const readFields = { ...sheetFields, range: string };
@@ -22,6 +26,8 @@ const specifications = [
   ['excel_live_write', writeLiteral + ' 修改 Windows Excel 視窗內已開啟的工作簿。', writeFields],
   ['browser_open', 'Open a website. Use the exact HTTP(S) URL or site name the user gave, such as YouTube or 油管. 開啟使用者指定的網站或網址。', { url: string }],
   ['browser_read', 'Read the visible text of the page already open in the dedicated browser. 讀取目前網頁。', {}],
+  ['news_headlines', '取得台灣 Yahoo 奇摩即時新聞，讀取內文、逐則摘要並附網址。使用者說 Yahoo 前幾篇新聞、今天的新聞、最新頭條時使用，不需要網址。limit 為筆數（1-10），today 在要求今天時為 true。', {limit:integer,today:boolean}],
+  ['web_search', '上網搜尋資料、查最新資訊、找網路來源與連結，不需要先開瀏覽器。只填公開搜尋字詞和結果筆數（1-10）。', {query:string,limit:integer}],
   ['browser_click', 'Click a visible control identified by a CSS selector on the current page. 點擊網頁元素。', { selector: string }],
   ['browser_fill', 'Fill a visible input identified by a CSS selector on the current page. 填寫網頁欄位。', { selector: string, value: string }],
   ['browser_close', 'Close the dedicated browser instance. 關閉此瀏覽器。', {}],
@@ -47,6 +53,8 @@ function fields(text, count) {
 
 function parseCommand(input) {
   if (input === '/network') return { name: 'network_info', arguments: {} };
+  if (input === '/news') return {name:'news_headlines',arguments:{limit:5,today:true}};
+  if (input.startsWith('/search ')) return {name:'web_search',arguments:{query:input.slice(8).trim(),limit:5}};
   const command = /^\/(excel-live|excel|browser)(?:\s+([a-z]+))?(?:\s+([\s\S]*))?$/.exec(input);
   if (!command) return null;
   const [, group, action, given = ''] = command;
@@ -74,7 +82,8 @@ const help = [
   '/excel-live sheets/read/write <同上參數>　Windows 已開啟的 Excel',
   '/browser open <網址或網站名稱>　/browser read　/browser close',
   '/browser click <CSS 選擇器>　/browser fill <CSS 選擇器> <JSON 字串>',
-  '/network　查看本機網路介面及 IP 位址'
+  '/network　查看本機網路介面及 IP 位址',
+  '/news　Yahoo 今日新聞　/search <字詞>　搜尋網路'
 ];
 
 function validate(name, args) {
@@ -84,7 +93,11 @@ function validate(name, args) {
     throw new Error('工具參數無效。');
   }
   for (const [key, field] of Object.entries(schema)) {
-    if (field.type === 'string' ? typeof args[key] !== 'string' : !validScalar(args[key])) {
+    const valid = field.type === 'string' ? typeof args[key] === 'string'
+      : field.type === 'integer' ? Number.isInteger(args[key])
+      : field.type === 'boolean' ? typeof args[key] === 'boolean'
+      : validScalar(args[key]);
+    if (!valid) {
       throw new Error('參數無效：' + key);
     }
   }
@@ -140,11 +153,23 @@ async function networkInfo() {
 export function createWorkTools({ inside, confirm, headless = false, browserExecutable, sites }) {
   const browser = createBrowser({ confirm, headless, executablePath: browserExecutable });
   const directory = createSiteDirectory(sites);
+  const storage = createStorageTools();
+  const windows = process.platform === 'win32';
   return {
-    names: new Set(specByName.keys()), definitions, parseCommand, help, close: browser.close,
-    async run(call, { input = '' } = {}) {
+    names: new Set([...specByName.keys(), ...(windows ? storage.names : [])]),
+    definitions: windows ? [...definitions, ...storage.definitions] : definitions,
+    parseCommand(input) {
+      const command = storage.parseCommand(input);
+      if (command && !windows) throw new Error('磁碟整理目前支援 Windows。');
+      return command ?? parseCommand(input);
+    },
+    help: windows ? [...help, ...storage.help] : help,
+    close: browser.close,
+    async run(call, { input = '', signal } = {}) {
       const { name, arguments: args = {} } = call;
+      if (windows && storage.names.has(name)) return storage.run(call, { input, signal });
       validate(name, args);
+      if (name === 'news_headlines' || name === 'web_search') return searchWeb({...args,news:name === 'news_headlines',signal});
       if (name === 'network_info') return networkInfo();
       if (name === 'browser_open') return browser.open(resolveWebTarget(args.url, input, directory));
       if (name === 'browser_read') return browser.read();

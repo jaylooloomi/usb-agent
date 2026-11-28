@@ -18,7 +18,7 @@ function Copy-AppSource {
         throw 'Run npm ci --omit=dev --ignore-scripts in the source directory before packaging.'
     }
     New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
-    foreach ($name in @('agent.mjs', 'config.json', 'tools.json', 'Start-Windows.cmd', 'Start-Unix.sh', 'Start-macOS.command', 'package.json', 'package-lock.json', 'README.md', 'PLAN.md', 'src', 'node_modules', 'watch')) {
+    foreach ($name in @('agent.mjs', 'config.json', 'tools.json', 'Start-Windows.cmd', 'Start-Unix.sh', 'Start-macOS.command', 'package.json', 'package-lock.json', 'README.md', 'PLAN.md', 'MODEL-BENCHMARK.md', 'docs', 'src', 'node_modules', 'watch')) {
         $item = Join-Path $source $name
         if (Test-Path -LiteralPath $item) {
             Copy-Item -LiteralPath $item -Destination $destinationPath -Recurse -Force
