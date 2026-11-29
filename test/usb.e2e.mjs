@@ -87,6 +87,20 @@ try {
   assert.match(await updated.file('xl/worksheets/sheet1.xml').async('string'),/<v>42<\/v>/);
   console.log('PASS: XLSX sheet, range and direct write');
 
+  if (process.platform === 'win32') {
+    const health = await launch(['/health','/health save']);
+    assert.doesNotMatch(health.err,/無法完成/);
+    assert.equal((health.out.match(/^Windows 電腦健檢$/gm) ?? []).length,2,health.out);
+    assert.match(health.out,/CPU 約 .*平均使用率/);
+    assert.match(health.out,/C: 可用/);
+    const reports = (await fs.readdir(workspace)).filter(name=>/^windows-health-.+\.md$/.test(name));
+    assert.equal(reports.length,1);
+    const markdown = await fs.readFile(path.join(workspace,reports[0]),'utf8');
+    assert.match(markdown,/^# Windows 電腦健檢\n/);
+    assert.match(markdown,/觀察與建議/);
+    console.log('PASS: Windows health report with Markdown saved on request');
+  }
+
   const replacement = path.join(fixture,'replacement');
   await fs.mkdir(replacement);
   for (const item of ['agent.mjs','tools.json','src','node_modules']) {

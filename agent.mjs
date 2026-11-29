@@ -9,6 +9,7 @@ import {createConversation,hasCurrentMutationRequest} from './src/conversation.m
 import {createModelSession,profileForPlatform} from './src/model.mjs';
 import {withHostModelTuning} from './src/host-model-tuning.mjs';
 import {createWorkTools} from './src/work-tools.mjs';
+import {formatHealth} from './src/health.mjs';
 import {moveFile} from './src/organize.mjs';
 import {formatNetwork,saveReport} from './src/reports.mjs';
 import {formatSearch,summarizeSearchResults} from './src/web-search.mjs';
@@ -98,6 +99,19 @@ async function run(call,prompt,input) {
       lastReport = {file:'network',title:'本機網路資訊',text:formatNetwork(result)};
       console.log(lastReport.text);
       lastStatus = '已查詢本機網路資訊，可將這份結果另存成 Markdown。目前尚未存檔或開檔。';
+    } else if (call.name === 'health_check') {
+      lastReport = {file:'windows-health',title:'Windows 電腦健檢',text:formatHealth(result)};
+      console.log(lastReport.title + '\n' + lastReport.text);
+      const saveRequested = input === '/health save' ||
+        (/(?:另存|儲存|存成|存為|存到|存檔|寫成|匯出|輸出成|save|export)/iu.test(input)
+          && hasCurrentMutationRequest('save_last_report',input));
+      if (saveRequested) {
+        const {file} = await saveReport({root,report:lastReport,open:false});
+        console.log('已儲存 ' + file);
+        lastStatus = '已完成本機健檢並存成 Markdown：' + path.basename(file) + '。';
+      } else {
+        lastStatus = '已完成本機健檢。目前尚未存檔，可將這份報告另存成 Markdown。';
+      }
     } else if (call.name === 'news_headlines' || call.name === 'web_search') {
       if (call.name === 'news_headlines' && result.results.length) {
         console.log('正在讀取新聞內文，並用地端模型逐則整理…');

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createBrowser } from './browser.mjs';
+import { collectHealth } from './health.mjs';
 import { createSiteDirectory, resolveWebTarget } from './sites.mjs';
 import { createStorageTools } from './storage-tools.mjs';
 import { searchWeb } from './web-search.mjs';
@@ -31,6 +32,7 @@ const specifications = [
   ['browser_click', 'Click a visible control identified by a CSS selector on the current page. 點擊網頁元素。', { selector: string }],
   ['browser_fill', 'Fill a visible input identified by a CSS selector on the current page. 填寫網頁欄位。', { selector: string, value: string }],
   ['browser_close', 'Close the dedicated browser instance. 關閉此瀏覽器。', {}],
+  ['health_check', '使用者要求對這台 Windows 做電腦健檢、看硬體規格、檢查為什麼卡、或出一份本機健康報告時使用。唯讀量測 CPU、記憶體、顯卡、C 與 D 槽的空間。要求健檢並存成 Markdown 時也只呼叫這個工具，終端會處理存檔。只是問怎麼做、要求先別查或詢問上一次結果時不呼叫。', {}],
   ['network_info', 'Show local network interface IP addresses or run read-only ipconfig on Windows. 查看本機 IP 位址、網路介面資訊、執行 ipconfig。', {}]
 ];
 const definitions = specifications.map(([name, description, properties]) => ({
@@ -155,20 +157,34 @@ export function createWorkTools({ inside, confirm, headless = false, browserExec
   const directory = createSiteDirectory(sites);
   const storage = createStorageTools();
   const windows = process.platform === 'win32';
+  const platformDefinitions = windows ? [...definitions, ...storage.definitions]
+    : definitions.filter(item => item.function.name !== 'health_check');
   return {
-    names: new Set([...specByName.keys(), ...(windows ? storage.names : [])]),
-    definitions: windows ? [...definitions, ...storage.definitions] : definitions,
+    names: new Set(platformDefinitions.map(item => item.function.name)),
+    definitions: platformDefinitions,
     parseCommand(input) {
+      if (/^\/health(?:\s|$)/u.test(input)) {
+        if (!windows) throw new Error('電腦健檢目前支援 Windows。');
+        if (input !== '/health' && input !== '/health save') throw new Error('用法為 /health 或 /health save。');
+        return { name: 'health_check', arguments: {} };
+      }
       const command = storage.parseCommand(input);
       if (command && !windows) throw new Error('磁碟整理目前支援 Windows。');
       return command ?? parseCommand(input);
     },
-    help: windows ? [...help, ...storage.help] : help,
+    help: windows ? [...help, '/health　Windows 電腦健檢　/health save　健檢並另存 Markdown', ...storage.help] : help,
     close: browser.close,
     async run(call, { input = '', signal } = {}) {
       const { name, arguments: args = {} } = call;
       if (windows && storage.names.has(name)) return storage.run(call, { input, signal });
       validate(name, args);
+      if (name === 'health_check') {
+        if (!windows) throw new Error('電腦健檢目前支援 Windows。');
+        if (/(?:先別|不要|不用|先不|暫不|別|勿)\s*(?:幫我|替我)?\s*(?:查|看|掃|量|健檢|檢查|做|跑|執行)|^(?:請問|我(?:只是|只想)問|想知道怎麼|如何|怎麼|能不能只)/u.test(input)) {
+          throw new Error('依照這一輪的要求，未執行健檢。');
+        }
+        return collectHealth({ signal });
+      }
       if (name === 'news_headlines' || name === 'web_search') return searchWeb({...args,news:name === 'news_headlines',signal});
       if (name === 'network_info') return networkInfo();
       if (name === 'browser_open') return browser.open(resolveWebTarget(args.url, input, directory));
