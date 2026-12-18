@@ -245,6 +245,14 @@ Windows 上可把 `/excel` 換為 `/excel-live` 操作已開啟的 Excel。存�
 - `/browser open` 接受 HTTP 或 HTTPS 網址及已設定的網站名稱。本機 HTML 可直接用主機的瀏覽器從檔案管理員開啟。
 - 磁碟工具目前適用於 Windows。選取資料夾可能受權限或盤點範圍限制。清暫存實際可釋出多少空間取決於保留期限、目前存取權和檔案是否正被使用。
 
+## 硬體原型構想（尚未實作）
+
+參考 [Jarvis Arc](https://github.com/TKasperczyk/jarvis-arc) 的 ESP32-S3 語音按鍵與狀態顯示，研究是否能做成 USB Agent 的選配配件。現有 USB 套件、本機 Qwen 和終端用法不變。
+
+- **按下才收音。** 使用者先手動開啟 USB Agent，硬體只接收主動按鍵觸發的語音，並顯示聆聽、處理、完成或失敗。
+- **先做一個唯讀任務。** 例如說「查 D 槽剩餘空間」，由 Windows 上的 USB Agent 查詢；硬體收到實際結果後才顯示完成。
+- **不做自動接管。** 不採用自動注入鍵盤指令、遠端 Shell 或非官方 Skydive 接法。拔線就停止接收新指令。
+
 ## 貢獻
 
 歡迎提出可重現的問題或 PR。先執行 `npm ci --omit=dev --ignore-scripts`，在準備好的套件上執行 `node test/usb.e2e.mjs <套件目錄>`。可加 `--browser` 測試主機的 Chromium 系瀏覽器，或加 `--live-codex` 在暫存工作目錄測試已登入的 Codex。用 `node test/qwen-routing.mjs <套件目錄>` 測試繁中工具選擇。
